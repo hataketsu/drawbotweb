@@ -5,3 +5,18 @@ dist
 .DS_Store
 .env
 .env.local
+
+# reference clones (have their own .git) — not part of this repo
+klipper/
+grbl-servo/
+
+# python host
+server/.venv/
+server/__pycache__/
+*.pyc
+
+# local test assets / debug (not for public repo — incl personal photos)
+images/
+gerbers/
+error/
+firmware/backup/

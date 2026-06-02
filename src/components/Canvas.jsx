@@ -15,6 +15,7 @@ export default function Canvas() {
   const [size, setSize] = useState({ w: 800, h: 600 })
   const edit = useRef(null)        // active interaction state
   const spaceHeld = useRef(false)  // hold Space to pan
+  const [hover, setHover] = useState(null) // {sx, sy, mx, my} cursor screen px + mm
   const [, force] = useState(0)
   const rerender = () => force((n) => n + 1)
 
@@ -125,6 +126,15 @@ export default function Canvas() {
       }
     }
 
+    // erase rectangle preview (red)
+    const er = edit.current
+    if (er && er.kind === 'erase') {
+      const x0 = Math.min(er.a[0], er.b[0]), y0 = Math.min(er.a[1], er.b[1])
+      ctx.fillStyle = 'rgba(220,38,38,.15)'; ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1 / scale
+      ctx.fillRect(x0, y0, Math.abs(er.b[0] - er.a[0]), Math.abs(er.b[1] - er.a[1]))
+      ctx.strokeRect(x0, y0, Math.abs(er.b[0] - er.a[0]), Math.abs(er.b[1] - er.a[1]))
+    }
+
     // creation preview
     const e = edit.current
     if (e && (e.kind === 'draw' || e.kind === 'shape')) {
@@ -155,7 +165,66 @@ export default function Canvas() {
         }
       }
     }
+
+    drawRulers(ctx)
+    drawCrosshair(ctx)
   })
+
+  const RULER = 18 // px band
+  const niceStep = (raw) => {
+    if (raw <= 0) return 1
+    const p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p
+  }
+  const drawRulers = (ctx) => {
+    const step = niceStep(60 / scale) // ~60px between labels
+    ctx.font = '10px ui-monospace, monospace'
+    // bands
+    ctx.fillStyle = '#f9fafb'
+    ctx.fillRect(0, 0, size.w, RULER)
+    ctx.fillRect(0, 0, RULER, size.h)
+    ctx.strokeStyle = '#e5e7eb'; ctx.lineWidth = 1
+    ctx.beginPath(); ctx.moveTo(0, RULER + 0.5); ctx.lineTo(size.w, RULER + 0.5); ctx.moveTo(RULER + 0.5, 0); ctx.lineTo(RULER + 0.5, size.h); ctx.stroke()
+    ctx.fillStyle = '#6b7280'; ctx.strokeStyle = '#cbd5e1'
+    // X (top)
+    const x0 = Math.ceil(((RULER - ox) / scale) / step) * step
+    const xMax = (size.w - ox) / scale
+    ctx.beginPath()
+    for (let mm = x0; mm <= xMax; mm += step) {
+      const px = ox + mm * scale
+      ctx.moveTo(px, RULER - 5); ctx.lineTo(px, RULER)
+      ctx.fillText(String(Math.round(mm)), px + 2, 10)
+    }
+    // Y (left)
+    const y0 = Math.ceil(((RULER - oy) / scale) / step) * step
+    const yMax = (size.h - oy) / scale
+    ctx.save(); ctx.translate(0, 0)
+    for (let mm = y0; mm <= yMax; mm += step) {
+      const py = oy + mm * scale
+      ctx.moveTo(RULER - 5, py); ctx.lineTo(RULER, py)
+      ctx.save(); ctx.translate(9, py + 2); ctx.rotate(-Math.PI / 2); ctx.fillText(String(Math.round(mm)), 0, 0); ctx.restore()
+    }
+    ctx.stroke(); ctx.restore()
+  }
+  const drawCrosshair = (ctx) => {
+    if (!hover || edit.current?.kind === 'pan') return
+    const { sx, sy, mx, my } = hover
+    ctx.strokeStyle = 'rgba(37,99,235,.5)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3])
+    ctx.beginPath(); ctx.moveTo(sx, RULER); ctx.lineTo(sx, size.h); ctx.moveTo(RULER, sy); ctx.lineTo(size.w, sy); ctx.stroke()
+    ctx.setLineDash([])
+    // tick marker on rulers
+    ctx.fillStyle = '#2563eb'
+    ctx.fillRect(sx - 0.5, 0, 1, RULER); ctx.fillRect(0, sy - 0.5, RULER, 1)
+    // readout box near cursor
+    const label = `${mx.toFixed(1)}, ${my.toFixed(1)}`
+    ctx.font = '11px ui-monospace, monospace'
+    const tw = ctx.measureText(label).width + 10
+    let bx = sx + 12, by = sy + 12
+    if (bx + tw > size.w) bx = sx - 12 - tw
+    if (by + 18 > size.h) by = sy - 12 - 18
+    ctx.fillStyle = 'rgba(17,24,39,.9)'; ctx.fillRect(bx, by, tw, 18)
+    ctx.fillStyle = '#fff'; ctx.fillText(label, bx + 5, by + 13)
+  }
 
   const cornerPx = (b) => [
     toPx(b.minX, b.minY), toPx(b.maxX, b.minY), toPx(b.maxX, b.maxY), toPx(b.minX, b.maxY),
@@ -175,6 +244,7 @@ export default function Canvas() {
     const mm = toMM(e.clientX, e.clientY)
 
     if (tool === 'draw') { edit.current = { kind: 'draw', pts: [mm] }; rerender(); return }
+    if (tool === 'erase') { edit.current = { kind: 'erase', a: mm, b: mm }; rerender(); return }
     if (tool !== 'select') { edit.current = { kind: 'shape', a: mm, b: mm }; rerender(); return }
 
     // SELECT: handle hit first
@@ -223,6 +293,9 @@ export default function Canvas() {
   }
 
   const onMove = (e) => {
+    const r = canvasRef.current.getBoundingClientRect()
+    const sx = e.clientX - r.left, sy = e.clientY - r.top
+    setHover({ sx, sy, mx: (sx - ox) / scale, my: (sy - oy) / scale })
     const ed = edit.current
     if (!ed) return
     if (ed.kind === 'pan') {
@@ -234,7 +307,7 @@ export default function Canvas() {
     if (ed.kind === 'draw') {
       const last = ed.pts[ed.pts.length - 1]
       if (Math.hypot(mm[0] - last[0], mm[1] - last[1]) > 0.5) { ed.pts.push(mm); rerender() }
-    } else if (ed.kind === 'shape') {
+    } else if (ed.kind === 'shape' || ed.kind === 'erase') {
       ed.b = mm; rerender()
     } else if (ed.kind === 'move') {
       ed.dx = mm[0] - ed.start[0]; ed.dy = mm[1] - ed.start[1]; rerender()
@@ -261,6 +334,10 @@ export default function Canvas() {
       const polys = buildShape(tool, ed.a, ed.b, { sides: polySides })
       if (polys && Math.hypot(ed.b[0] - ed.a[0], ed.b[1] - ed.a[1]) > 1) {
         addObject({ type: tool, name: tool, polys, props: tool === 'polygon' ? { sides: polySides } : {} })
+      }
+    } else if (ed.kind === 'erase') {
+      if (Math.hypot(ed.b[0] - ed.a[0], ed.b[1] - ed.a[1]) > 1) {
+        useStore.getState().eraseRegion(ed.a[0], ed.a[1], ed.b[0], ed.b[1])
       }
     } else if (ed.kind === 'move') {
       updateObject(ed.id, { polys: translate(ed.orig, ed.dx, ed.dy) })
@@ -300,6 +377,7 @@ export default function Canvas() {
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
+        onPointerLeave={() => setHover(null)}
       />
     </div>
   )

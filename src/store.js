@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { persist } from 'zustand/middleware'
 
 let idc = 1
 const nid = () => idc++
@@ -10,7 +11,7 @@ const nid = () => idc++
 //     props: type-specific params kept for re-editing (e.g. text string, polygon sides)
 // GCode/preview flip Y at export per settings.flipY.
 
-export const useStore = create((set, get) => ({
+export const useStore = create(persist((set, get) => ({
   // --- bed / machine ---
   bedW: 200,
   bedH: 200,
@@ -22,9 +23,23 @@ export const useStore = create((set, get) => ({
     travelFeed: 3000,
     penDownCmd: 'M3 S90',
     penUpCmd: 'M3 S0',
-    penDelay: 0.3,
+    penDelay: 0.5, // dwell (s) after pen up/down — must exceed servo travel time
+    flipX: false,
     flipY: true,
     decimals: 3,
+    penWidth: 0.4,  // mm — nib width; used for solid fill spacing (PCB etch-resist)
+    svVel: 100,     // server: draw speed mm/s
+    svAccel: 1000,  // server: accel mm/s^2
+    svTravel: 120,  // server: pen-up travel speed mm/s
+    svSettle: 150,  // server: servo settle hold (ms) after pen up/down
+    svSimplify: 0.05, // server: path simplify tolerance mm (0 = exact, for PCB)
+    svJoin: 0.3,    // server: merge endpoints within mm (lower = won't bridge close traces)
+    svPasses: 1,    // server: redraw the whole job N times (darker/solid etch-resist)
+    jogStep: 10,    // mm per jog button press
+    jogFeed: 2000,  // mm/min jog speed
+    penDownIdle: true, // drop pen when machine goes Idle (job finished)
+    returnHome: false, // move to X0 Y0 after job
+    waitPenIdle: true, // wait for Idle before each pen change (fixes drag, but slower)
   },
   setSettings: (patch) => set((s) => ({ settings: { ...s.settings, ...patch } })),
 
@@ -87,6 +102,30 @@ export const useStore = create((set, get) => ({
     get().addObject({ type: o.type, name: o.name + '-copy', polys, props: { ...o.props } })
   },
   clear: () => { get()._snapshot(); set({ objects: [], selectedId: null }) },
+
+  // erase everything inside a rectangle (mm). Splits polylines, drops emptied objects.
+  eraseRegion: (x0, y0, x1, y1) => {
+    const xmin = Math.min(x0, x1), xmax = Math.max(x0, x1)
+    const ymin = Math.min(y0, y1), ymax = Math.max(y0, y1)
+    get()._snapshot()
+    set((s) => ({
+      objects: s.objects.flatMap((o) => {
+        const out = []
+        let cur = []
+        for (const poly of o.polys) {
+          cur = []
+          for (const [x, y] of poly) {
+            const inside = x >= xmin && x <= xmax && y >= ymin && y <= ymax
+            if (inside) { if (cur.length >= 2) out.push(cur); cur = [] }
+            else cur.push([x, y])
+          }
+          if (cur.length >= 2) out.push(cur)
+        }
+        return out.length ? [{ ...o, polys: out }] : []
+      }),
+      selectedId: null,
+    }))
+  },
   select: (id) => set({ selectedId: id }),
 
   // --- editor ---
@@ -94,4 +133,22 @@ export const useStore = create((set, get) => ({
   setTool: (tool) => set({ tool, selectedId: tool === 'select' ? get().selectedId : null }),
   polySides: 5, // for polygon tool
   setPolySides: (n) => set({ polySides: Math.max(3, n | 0) }),
+  lockAspect: true, // size controls: keep W/H ratio
+  setLockAspect: (v) => set({ lockAspect: !!v }),
+
+  // controller backend: 'grbl' (Web Serial) or 'server' (Python host via WebSocket)
+  controllerMode: 'grbl',
+  serverUrl: 'ws://127.0.0.1:8765',
+  setControllerMode: (m) => set({ controllerMode: m }),
+  setServerUrl: (u) => set({ serverUrl: u }),
+}), {
+  name: 'drawbot-settings',
+  version: 1,
+  // persist settings + the current drawing (objects). Never the undo/redo history.
+  partialize: (s) => ({ settings: s.settings, bedW: s.bedW, bedH: s.bedH, polySides: s.polySides, lockAspect: s.lockAspect, controllerMode: s.controllerMode, serverUrl: s.serverUrl, objects: s.objects }),
+  merge: (persisted, current) => ({ ...current, ...persisted, settings: { ...current.settings, ...(persisted?.settings || {}) } }),
+  onRehydrateStorage: () => (state) => {
+    // resume the id counter past any restored objects so new ids don't collide
+    if (state?.objects?.length) idc = Math.max(...state.objects.map((o) => o.id)) + 1
+  },
 }))

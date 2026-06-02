@@ -1,0 +1,50 @@
+# DrawBot host config (Klipper-style). Edit to match your machine, then:
+#   python main.py --config drawbot.yaml
+
+mcu:
+  serial: /dev/ttyUSB0      # Arduino Uno port (Windows: COM3)
+  baud: 115200
+
+server:
+  host: 127.0.0.1
+  port: 8765                # webapp connects to ws://127.0.0.1:8765
+
+# tick rate of the MCU step ISR — MUST match firmware (Timer2 40kHz)
+mcu_tick_hz: 40000
+
+bed:
+  width: 200                # mm
+  height: 200
+
+steppers:
+  # 17-tooth GT2 pulley (2mm pitch -> 34mm/rev), 200-step motor @ 16 microstep
+  # steps_per_mm = 200*16 / (17*2) = 94.118
+  # values matched to what your machine ran fine under GRBL ($110=5000mm/min=83mm/s, $120=500)
+  x:
+    steps_per_mm: 94.118
+    dir_invert: true
+    max_velocity: 160       # mm/s
+    max_accel: 1500         # mm/s^2
+  y:
+    steps_per_mm: 94.118
+    dir_invert: true
+    max_velocity: 160       # mm/s
+    max_accel: 1500         # mm/s^2
+
+motion:
+  max_accel: 1500           # mm/s^2
+  max_velocity: 160         # mm/s
+  junction_deviation: 0.15  # mm — higher = keep more speed through curve corners (smoother)
+  min_speed: 5.0            # mm/s — entry/exit speed at a full stop
+  join_tol: 0.6             # mm — merge stroke endpoints within this -> fewer pen lifts / no re-dotting
+  simplify_tol: 0.08        # mm — merge over-sampled curve points (0=off). Low now that
+                            # throughput is high; raise only if curves stutter again.
+
+motors:
+  disable_after_job: true   # de-energize steppers when a job finishes (move head by hand)
+
+pen:
+  up_angle: 100             # servo deg (lift just enough; lower = smaller lift)
+  down_angle: 60
+  settle_ms: 150            # hold after each pen move (lower = faster; raise if pen smears)
+  travel_velocity: 200      # mm/s for pen-up rapids (defaults to motion.max_velocity)

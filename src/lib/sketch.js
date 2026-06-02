@@ -1,11 +1,11 @@
-import { simplifyRDP, chaikin, polylineLength } from './geom.js'
+import { cleanupPolylines } from './geom.js'
 
 // Centerline "sketch" tracer for pen plotters.
 // gray -> blur -> Sobel edges -> threshold -> Zhang-Suen thinning (1px skeleton)
 // -> trace skeleton into single-stroke polylines -> simplify -> smooth -> drop short.
 // Produces few, smooth, single-pass strokes (no double outlines).
 
-function imageToGray(img) {
+export function imageToGray(img) {
   const { width: w, height: h, data } = img
   const gray = new Float32Array(w * h)
   for (let i = 0, p = 0; i < gray.length; i++, p += 4) {
@@ -34,7 +34,7 @@ function gaussianBlur(gray, w, h, passes) {
 }
 
 // local mean over a (2r+1) box, via summed-area table (O(n))
-function localMean(gray, w, h, r) {
+export function localMean(gray, w, h, r) {
   const W = w + 1
   const ii = new Float64Array(W * (h + 1))
   for (let y = 1; y <= h; y++) {
@@ -186,38 +186,6 @@ function traceSkeleton(fg, w, h) {
   return polys
 }
 
-// Greedily chain polylines whose endpoints are within `tol` — merges arcs split at
-// junctions and bridges small gaps, cutting the number of separate pen strokes.
-function joinPolylines(polys, tol) {
-  if (polys.length > 2500) return polys // O(n^2) guard: too noisy, skip joining
-  const segs = polys.map((p) => p.slice())
-  const used = new Array(segs.length).fill(false)
-  const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol
-  const out = []
-  for (let i = 0; i < segs.length; i++) {
-    if (used[i]) continue
-    used[i] = true
-    let cur = segs[i]
-    let extended = true
-    while (extended) {
-      extended = false
-      const head = cur[0], tail = cur[cur.length - 1]
-      for (let j = 0; j < segs.length; j++) {
-        if (used[j]) continue
-        const sg = segs[j], sh = sg[0], st = sg[sg.length - 1]
-        if (near(tail, sh)) { cur = cur.concat(sg.slice(1)) }
-        else if (near(tail, st)) { cur = cur.concat(sg.slice(0, -1).reverse()) }
-        else if (near(head, st)) { cur = sg.concat(cur.slice(1)) }
-        else if (near(head, sh)) { cur = sg.slice().reverse().concat(cur.slice(1)) }
-        else continue
-        used[j] = true; extended = true; break
-      }
-    }
-    out.push(cur)
-  }
-  return out
-}
-
 // opts: { blur, threshold, invert, edges, simplify, smooth, minLen, prune, join }
 //   edges=false (default): threshold the INK (dark pixels) then thin -> traces the drawn
 //     lines themselves as single strokes. Best for line art / logos / sketches.
@@ -252,11 +220,6 @@ export function sketchTrace(img, opts = {}) {
   }
   zhangSuen(bin, w, h)
   pruneSpurs(bin, w, h, opts.prune ?? 2)
-  let polys = traceSkeleton(bin, w, h)
-  const join = opts.join ?? 2.5
-  if (join > 0) polys = joinPolylines(polys, join)
-  polys = polys.map((p) => simplifyRDP(p, simplify)).filter((p) => p.length >= 2)
-  if (smooth > 0) polys = polys.map((p) => chaikin(p, smooth))
-  polys = polys.filter((p) => polylineLength(p) >= minLen)
-  return polys
+  const polys = traceSkeleton(bin, w, h)
+  return cleanupPolylines(polys, { join: opts.join ?? 2.5, simplify, smooth, minLen, dedupe: opts.dedupe ?? 0 })
 }
